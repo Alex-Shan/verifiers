@@ -319,7 +319,7 @@ class Env(ABC, Generic[ConfigT]):
         self,
         slot: RunSlot,
         ctx: ModelContext,
-        semaphore: asyncio.Semaphore | None = None,
+        semaphore: contextlib.AbstractAsyncContextManager[None] | None = None,
         on_complete: Callable[[Episode], Awaitable[None]] | None = None,
         on_trace: Callable[[Trace], None] | None = None,
     ) -> Episode:

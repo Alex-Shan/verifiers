@@ -10,6 +10,7 @@ thread, so a Ctrl-C unwinds straight through `optimize()` into the runner's tear
 
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -40,7 +41,7 @@ class GEPAAdapter:
     ctx: ModelContext
     tasks: dict[int, Task]
     loop: asyncio.AbstractEventLoop
-    semaphore: asyncio.Semaphore | None = None
+    semaphore: AbstractAsyncContextManager[None] | None = None
     on_complete: Callable[[Episode], Awaitable[None]] | None = None
     """Called with each rollout's episode as it finalizes — the runner's persist hook that
     streams episodes to `traces.jsonl`."""
@@ -126,7 +127,9 @@ class GEPAAdapter:
             for trace in episode.traces:
                 record: dict[str, Any] = {
                     "query": trace.task.data.prompt_text,
-                    "completion": trace.nodes,  # This must be `trace.nodes`, not `trace.last_replay`.
+                    "completion": [
+                        to_jsonable_python(node.message) for node in trace.nodes
+                    ],
                     "reward": trace.reward,
                 }
                 record["agent"] = trace.agent.name

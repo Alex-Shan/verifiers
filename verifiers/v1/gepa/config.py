@@ -22,6 +22,11 @@ from verifiers.v1.configs.select import SelectCLIConfig
 from verifiers.v1.envs.single_agent import SingleAgentEnvConfig
 
 
+class GEPAOrchestratorConfig(BaseConfig):
+    dispatch_per_minute: int | None = Field(None, ge=1)
+    """Maximum rollout starts per minute. Unset leaves dispatch rate unrestricted."""
+
+
 class GEPAConfig(BaseConfig):
     """The GEPA run plus its environment. `model` runs the rollouts under optimization;
     `reflection_model` (defaults to `model`) proposes new system prompts from the reflective
@@ -76,6 +81,10 @@ class GEPAConfig(BaseConfig):
     """Stop after this many iterations without a better validation score."""
     reflection_minibatch_size: int = Field(3, ge=1)
     """Train tasks sampled per proposal."""
+    minibatch_min_improvement: float = Field(0.0, ge=0, le=1)
+    """A proposal's mean minibatch reward must improve by more than this amount."""
+    minibatch_fallback_top_k: int = Field(0, ge=0)
+    """If no proposal clears the threshold, keep up to K strictly improving proposals. Zero disables fallback."""
     reflection_batch_sampler: Literal["epoch_shuffled", "cursor_epoch_shuffled"] = (
         "epoch_shuffled"
     )
@@ -91,6 +100,7 @@ class GEPAConfig(BaseConfig):
         128, validation_alias=AliasChoices("max_concurrent", "c")
     )
     """Max rollouts in flight at once, across the whole run."""
+    orchestrator: GEPAOrchestratorConfig = Field(default_factory=GEPAOrchestratorConfig)
     output_dir: Path = Field(
         Path("outputs"), validation_alias=AliasChoices("output_dir", "o")
     )

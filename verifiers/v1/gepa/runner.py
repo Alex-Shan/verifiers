@@ -7,11 +7,17 @@ rollouts — a Ctrl-C raises on the main thread inside `optimize()` and unwinds 
 
 import asyncio
 import random
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
+from decimal import Decimal
+from math import isfinite
 
 from gepa.api import optimize
 from gepa.core.result import GEPAResult
+from gepa.core.state import GEPAState
+from gepa.proposer.base import CandidateProposal
+from gepa.strategies.acceptance import AcceptanceCriterion
 from gepa.strategies.proposal_sampling import PxNSampling
+from gepa.strategies.proposal_selection import TopKImprovements
 from gepa.utils import MaxCandidateProposalsStopper, NoImprovementStopper
 
 from verifiers.v1.cli.output import output_path, save_config
@@ -30,6 +36,34 @@ from verifiers.v1.utils.trace_store import append_episode
 logger = get_logger(__name__)
 
 
+class _RolloutDispatch:
+    """Space rollout starts across all batches and retries."""
+
+    def __init__(self, max_concurrent: int | None, dispatch_per_minute: int):
+        self._capacity = (
+            asyncio.Semaphore(max_concurrent) if max_concurrent else nullcontext()
+        )
+        self._interval = 60 / dispatch_per_minute
+        self._lock = asyncio.Lock()
+        self._next_start = 0.0
+
+    async def __aenter__(self) -> None:
+        await self._capacity.__aenter__()
+        try:
+            async with self._lock:
+                loop = asyncio.get_running_loop()
+                delay = self._next_start - loop.time()
+                if delay > 0:
+                    await asyncio.sleep(delay)
+                self._next_start = loop.time() + self._interval
+        except BaseException:
+            await self._capacity.__aexit__(None, None, None)
+            raise
+
+    async def __aexit__(self, exc_type, exc, traceback) -> None:
+        await self._capacity.__aexit__(exc_type, exc, traceback)
+
+
 class _GEPALog:
     """Forwards GEPA's optimizer log lines to v1 logging. GEPA's `LoggerProtocol` needs only
     `.log(str)`, so its per-iteration progress rides the same loguru setup as the rest of the
@@ -37,6 +71,60 @@ class _GEPALog:
 
     def log(self, message: str) -> None:
         logger.info(message)
+
+
+class _MinibatchImprovementAcceptance:
+    """Require an absolute improvement on the shared reflection minibatch."""
+
+    def __init__(self, minimum: float) -> None:
+        self.minimum = Decimal(str(minimum))
+
+    def should_accept(self, proposal: CandidateProposal, state: GEPAState) -> bool:
+        before = proposal.subsample_scores_before
+        after = proposal.subsample_scores_after
+        if not before or after is None or len(before) != len(after):
+            return False
+        if not all(isfinite(score) for scores in (before, after) for score in scores):
+            return False
+
+        old_sum = sum(Decimal(str(score)) for score in before)
+        new_sum = sum(Decimal(str(score)) for score in after)
+        return new_sum - old_sum > self.minimum * len(before)
+
+
+class _ThresholdWithTopKFallback:
+    """Keep every proposal above the threshold, or the top positive gains if none pass."""
+
+    def __init__(self, minimum: float, k: int) -> None:
+        self.threshold = _MinibatchImprovementAcceptance(minimum)
+        self.fallback = TopKImprovements(k)
+
+    def select(
+        self,
+        proposals: list[CandidateProposal],
+        state: GEPAState,
+        acceptance_criterion: AcceptanceCriterion,
+    ) -> list[CandidateProposal]:
+        positive = [
+            p for p in proposals if acceptance_criterion.should_accept(p, state)
+        ]
+        strong = [p for p in positive if self.threshold.should_accept(p, state)]
+        if strong:
+            branch = "threshold"
+            selected = strong
+        else:
+            branch = "fallback"
+            selected = self.fallback.select(positive, state, acceptance_criterion)
+        logger.info(
+            "Selected GEPA proposals iteration=%d branch=%s threshold_passed=%d "
+            "positive=%d selected_before_dedup=%d",
+            state.i + 1,
+            branch,
+            len(strong),
+            len(positive),
+            len(selected),
+        )
+        return selected
 
 
 def _stopping_kwargs(config: GEPAConfig) -> dict:
@@ -87,9 +175,14 @@ def run_gepa(env: Env, config: GEPAConfig) -> GEPAResult:
     # (GEPAAdapter.evaluate), and it's all torn down in `finally`. Keeping optimize() on the
     # main thread means a Ctrl-C raises straight through it into this teardown.
     loop = asyncio.new_event_loop()
-    semaphore = (
-        asyncio.Semaphore(config.max_concurrent) if config.max_concurrent else None
-    )
+    dispatch_rate = config.orchestrator.dispatch_per_minute
+    if dispatch_rate is not None:
+        semaphore = _RolloutDispatch(config.max_concurrent, dispatch_rate)
+        logger.info("Limited GEPA dispatch dispatch_per_minute=%d", dispatch_rate)
+    else:
+        semaphore = (
+            asyncio.Semaphore(config.max_concurrent) if config.max_concurrent else None
+        )
     # Stream every rollout's episode to traces.jsonl as it finalizes — the same persist hook
     # `env.run_slot` takes (each trace records its candidate prompt).
     write_lock = asyncio.Lock()
@@ -137,6 +230,18 @@ def run_gepa(env: Env, config: GEPAConfig) -> GEPAResult:
                 "skip_perfect_score": False,
                 "logger": _GEPALog(),
             }
+            if config.minibatch_fallback_top_k:
+                optimize_kwargs.update(
+                    acceptance_criterion=_MinibatchImprovementAcceptance(0),
+                    selection_strategy=_ThresholdWithTopKFallback(
+                        config.minibatch_min_improvement,
+                        config.minibatch_fallback_top_k,
+                    ),
+                )
+            elif config.minibatch_min_improvement > 0:
+                optimize_kwargs["acceptance_criterion"] = (
+                    _MinibatchImprovementAcceptance(config.minibatch_min_improvement)
+                )
             if config.reflection_batch_sampler == "cursor_epoch_shuffled":
                 optimize_kwargs.update(
                     batch_sampler=CursorEpochShuffledBatchSampler(
