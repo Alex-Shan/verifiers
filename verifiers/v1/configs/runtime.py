@@ -1,10 +1,12 @@
 """Runtime provider configs and the execution-time network policy they share."""
 
+import os
 from fnmatch import fnmatchcase
 from glob import has_magic
 from itertools import product
 from pathlib import PurePosixPath
 from typing import Annotated, Any, Literal, Self, TypeVar
+from urllib.parse import urlsplit
 
 from pydantic import Field, SerializeAsAny, field_validator, model_validator
 from pydantic_config import BaseConfig
@@ -158,6 +160,34 @@ class SubprocessConfig(BaseConfig):
 
 class DockerConfig(NetworkPolicyConfig):
     type: Literal["docker"] = "docker"
+    host_proxy: str | None = Field(
+        default_factory=lambda: os.getenv("VERIFIERS_DOCKER_HOST_PROXY") or None,
+        validate_default=True,
+    )
+    """Setup and egress proxy URL: http, https, socks5 or socks5h.
+
+    Defaults to VERIFIERS_DOCKER_HOST_PROXY. On Linux, host.docker.internal
+    must be reachable via the Docker bridge gateway. Setup tools must support the
+    selected scheme; restricted egress always resolves and checks destinations locally.
+    HTTP(S) proxies must support CONNECT to the destination port.
+    """
+
+    @field_validator("host_proxy")
+    @classmethod
+    def validate_host_proxy(cls, value: str | None) -> str | None:
+        if value is not None:
+            parsed = urlsplit(value)
+            if (
+                parsed.scheme not in ("http", "https", "socks5", "socks5h")
+                or not parsed.hostname
+                or parsed.path not in ("", "/")
+                or parsed.query
+                or parsed.fragment
+                or parsed.port == 0
+            ):
+                raise ValueError("host_proxy must be an HTTP(S) or SOCKS5 proxy URL")
+        return value
+
     image: str = "python:3.11-slim"
     workdir: str | None = None
     """Working directory override; None uses the task's workdir, the image's WORKDIR, or /app."""

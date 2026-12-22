@@ -282,6 +282,28 @@ class DockerBackend(RuntimeBackend):
         )
 
     @property
+    def _upstream_proxy(self) -> str | None:
+        if not self.info.borrowed and isinstance(self.config, DockerConfig):
+            return self.config.host_proxy
+        return None
+
+    def _setup_proxy_env(self) -> dict[str, str]:
+        proxy = self._upstream_proxy
+        if not proxy or self._restricted:
+            return {}
+        return dict.fromkeys(
+            (
+                "HTTP_PROXY",
+                "HTTPS_PROXY",
+                "ALL_PROXY",
+                "http_proxy",
+                "https_proxy",
+                "all_proxy",
+            ),
+            proxy,
+        )
+
+    @property
     def published_port(self) -> int:
         return SERVICE_PORT
 
@@ -306,11 +328,11 @@ class DockerBackend(RuntimeBackend):
                 f"docker runtime selected but the engine is not reachable: {detail}{hint}"
             )
         if self._restricted:
-            await _ensure_network_image()
+            await _ensure_network_image(self._upstream_proxy)
         # Engine names are global; cleanup must never target a caller's existing container.
         self._container = f"vf-{uuid.uuid4().hex}"
         options = ["--network", "bridge", "--publish", f"127.0.0.1::{SERVICE_PORT}"]
-        if not _LINUX:
+        if not _LINUX or self._upstream_proxy:
             options += ["--add-host", f"{_HOST_ALIAS}:host-gateway"]
         if self._restricted:
             options += [
@@ -332,7 +354,7 @@ class DockerBackend(RuntimeBackend):
             options += ["--gpus", str(gpu_count)]
         env_args = [
             arg
-            for key, value in self.env.items()
+            for key, value in {**self.env, **self._setup_proxy_env()}.items()
             for arg in ("--env", f"{key}={value}")
         ]
         for target, mount in getattr(self.config, "mounts", {}).items():
@@ -456,7 +478,25 @@ class DockerBackend(RuntimeBackend):
         return "127.0.0.1" if _LINUX else _HOST_ALIAS
 
     async def _start_proxy(self, policy: NetworkPolicy) -> None:
-        self._proxy = EgressProxy(policy)
+        upstream = self._upstream_proxy
+        proxy_host = None
+        if upstream and urlsplit(upstream).hostname == _HOST_ALIAS:
+            proxy_host = "127.0.0.1"
+            if _LINUX:
+                assert self._container is not None
+                gateway = await cli(
+                    "docker",
+                    "inspect",
+                    "--format",
+                    "{{.NetworkSettings.Networks.bridge.Gateway}}",
+                    self._container,
+                )
+                if gateway.exit_code or not gateway.stdout.strip():
+                    raise SandboxError("Cannot determine Docker bridge gateway")
+                proxy_host = gateway.stdout.strip()
+        self._proxy = EgressProxy(
+            policy, upstream_proxy=upstream, proxy_host=proxy_host
+        )
         if _LINUX:
             await self._proxy.start(listener=await self._container_listener())
         else:
@@ -654,13 +694,22 @@ class DockerBackend(RuntimeBackend):
             env = {
                 **env,
                 **dict.fromkeys(
-                    ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"), proxy
+                    (
+                        "HTTP_PROXY",
+                        "HTTPS_PROXY",
+                        "ALL_PROXY",
+                        "http_proxy",
+                        "https_proxy",
+                        "all_proxy",
+                    ),
+                    proxy,
                 ),
                 "NO_PROXY": exclusions,
                 "no_proxy": exclusions,
             }
             return self._exec_command(env, stdin=stdin, user=user)
         # Callback URLs must bypass any proxy the image or task configures.
+        env = {**self._setup_proxy_env(), **env}
         values = {**self._image_env, **env}
         exclusions = dict.fromkeys(
             entry.strip()
@@ -821,19 +870,33 @@ class DockerBackend(RuntimeBackend):
             )
 
 
-async def _ensure_network_image() -> None:
+async def _ensure_network_image(proxy: str | None = None) -> None:
     """Cache the iptables image, so the cut never needs package mirrors."""
     if (await cli("docker", "image", "inspect", _NETWORK_IMAGE)).exit_code == 0:
         return
+    options = []
+    env = None
+    if proxy:
+        options = [
+            "--add-host",
+            f"{_HOST_ALIAS}:host-gateway",
+            "--build-arg",
+            "http_proxy",
+            "--build-arg",
+            "https_proxy",
+        ]
+        env = dict(os.environ, http_proxy=proxy, https_proxy=proxy)
     with tempfile.TemporaryDirectory(prefix="vf-network-") as directory:
         built = await cli(
             "docker",
             "build",
+            *options,
             "--tag",
             _NETWORK_IMAGE,
             "--file",
             "-",
             directory,
+            env=env,
             input=b"FROM docker.io/library/alpine:3.22\nRUN apk add --no-cache iptables\n",
         )
     if built.exit_code != 0:
