@@ -32,15 +32,19 @@ def bundle_program(program: str, *modules: ModuleType) -> str:
     return f"{metadata}{PEP_723_END}{sources}\n{body}"
 
 
-# The shared Null/Bash chat program is the utils modules themselves: `core` ends with
-# the `__main__` entry point, so the program text is only the script metadata. Secrets
-# use argv so tools do not inherit them.
+# Each program selects its loop at the entry point. Secrets use argv.
 CHAT_PROGRAM = (
     '# /// script\n# requires-python = ">=3.10"\n'
     '# dependencies = ["openai", "mcp==2.3.0", "httpx", "httpx2", "tenacity", "certifi"]\n'
     "# ///\n"
 )
-CHAT_PROGRAM_SOURCE = bundle_program(CHAT_PROGRAM, network, mcp, compaction, core)
+CHAT_PROGRAM_SOURCE = bundle_program(
+    CHAT_PROGRAM + 'if __name__ == "__main__":\n    asyncio.run(main())\n',
+    network,
+    mcp,
+    compaction,
+    core,
+)
 
 
 class CompactionConfig(BaseConfig):

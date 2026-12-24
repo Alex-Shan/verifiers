@@ -915,7 +915,7 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-async def main() -> None:
+async def main(loop=run_chat_loop) -> None:
     args = parse_args()
     system_prompt = read_staged(args.system_prompt_file).decode()
     initial = json.loads(read_staged(args.initial_messages_file) or b"[]")
@@ -967,9 +967,7 @@ async def main() -> None:
         # checkpoint must never retry from an empty base.
         compactor.note_good(messages)
         try:
-            await run_chat_loop(
-                args, compactor, messages, dispatch, servers, tool_client
-            )
+            await loop(args, compactor, messages, dispatch, servers, tool_client)
         except CompactionFormatViolation as error:
             traceback.print_exc()
             raise SystemExit(COMPACTION_FORMAT_VIOLATION_EXIT_CODE) from error
@@ -978,8 +976,3 @@ async def main() -> None:
             raise SystemExit(COMPACTION_FAILED_EXIT_CODE) from error
     if tool_client is not None:
         await tool_client.aclose()
-
-
-# Inert on package import; the entry point once this module ends the bundled script.
-if __name__ == "__main__":
-    asyncio.run(main())
