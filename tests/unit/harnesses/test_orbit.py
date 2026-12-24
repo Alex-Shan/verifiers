@@ -83,3 +83,20 @@ def test_review_rejects_missing_or_invalid_evidence():
     for code in ["objective(float('nan'))", "raise RuntimeError('bad')", "pass"]:
         review.run({"rules": ["A"], "code": code}, 5)
         assert review.status != "checked"
+
+
+def test_review_preparation_and_omissions():
+    r = P["Review"]()
+    args = {
+        "rules": ["A"],
+        "code": "check('A', True, 1); objective(1)",
+        "prepare": True,
+    }
+    assert "prepared early" in r.run(args, 3)
+    assert "review=prepared" in r.feedback({}, {"solve.py": 1})
+    assert "review:checked" in r.run({}, 3)
+    assert "prepared late" in r.run(args, 3)
+    assert "dropped or renamed" in r.run({"rules": ["B"], "code": "objective(1)"}, 3)
+    with pytest.raises(SyntaxError):
+        r.run(dict(args, code="("), 3)
+    assert "review:issues" in r.run({}, 3)
