@@ -4,7 +4,7 @@ from typing import Literal
 from verifiers.v1.clients import ModelContext
 from verifiers.v1.configs.harness import HarnessConfig
 from verifiers.v1.harness import Harness
-from verifiers.v1.harnesses.orbit import program
+from verifiers.v1.harnesses.orbit import program, review
 from verifiers.v1.harnesses.utils import compaction, core, mcp
 from verifiers.v1.harnesses.utils.launch import (
     CHAT_PROGRAM,
@@ -24,13 +24,17 @@ SOURCE = bundle_program(
     mcp,
     compaction,
     core,
+    review,
     program,
 )
 GUIDE = """You are Orbit, an operations research agent. Use only public inputs allowed by the task.
 Read the current specification and data with bash. Identify the decision indices, objective direction,
 units, and binding constraints. Write the requested model first. Prefer compact formulations.
 Use publish for whole files, optionally running a Python submission immediately, and edit for small fixes.
-Secure a reproducible feasible output early. Independently recompute constraints and objective from
+Map each public rule to a model constraint, including indexing boundaries, units and prior commitments.
+Secure a reproducible feasible output early. Use review on the actual saved output before finalizing each stage.
+Implement checks independently of solve.py. Include schema, coverage, integrality, resource and temporal rules.
+After changing a submission rerun review. A checked status covers only the rules you supplied. Independently recompute constraints and objective from
 the serialized result and public inputs. File presence and successful exit alone do not verify a solution.
 Repair concrete discrepancies before tuning. Record real attempts and checks in the requested log.
 Reserve time for submission and future stages. Finish the current stage with a short text reply.

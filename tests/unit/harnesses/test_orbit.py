@@ -55,4 +55,31 @@ def test_tool_feedback(monkeypatch):
     )
     assert "model.md" in dialogue[2]["content"]
     assert "Identical action" in dialogue[4]["content"]
-    assert len(compactor.tools) == 1
+    assert len(compactor.tools) == 2
+
+
+def test_review_and_staleness():
+    review = P["Review"]()
+    params = {
+        "rules": ["capacity"],
+        "code": "check('capacity', 2 <= 3, 2); objective(2)",
+    }
+    assert "review:checked" in review.run(params, 5)
+    assert "review=checked" in review.feedback({}, {"solve_log.md": 1})
+    assert "review=stale" in review.feedback({}, {"output.csv": 1})
+    assert "review:checked" in review.run({}, 5)
+    assert "review:issues" in review.run(
+        dict(params, rules=["capacity", "coverage"]), 5
+    )
+    assert "review:issues" in review.run(
+        dict(params, code="check('capacity',False,9); objective(9)"), 5
+    )
+
+
+def test_review_rejects_missing_or_invalid_evidence():
+    review = P["Review"]()
+    with pytest.raises(ValueError):
+        review.run({}, 5)
+    for code in ["objective(float('nan'))", "raise RuntimeError('bad')", "pass"]:
+        review.run({"rules": ["A"], "code": code}, 5)
+        assert review.status != "checked"

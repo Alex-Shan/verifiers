@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from verifiers.v1.harnesses.orbit.review import REVIEW, Review
     from verifiers.v1.harnesses.utils.compaction import (
         bound_tool_message,
         compactable,
@@ -44,11 +45,14 @@ PUBLISH = {
 }
 
 
-def execute(argv, seconds):
-    with tempfile.TemporaryFile() as output:
+def execute(argv, seconds, stdin_data=None):
+    with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as payload:
+        if stdin_data is not None:
+            payload.write(stdin_data)
+            payload.seek(0)
         with subprocess.Popen(
             argv,
-            stdin=subprocess.DEVNULL,
+            stdin=payload if stdin_data is not None else subprocess.DEVNULL,
             stdout=output,
             stderr=subprocess.STDOUT,
             start_new_session=True,
@@ -123,7 +127,8 @@ def action(name, params, seconds):
 
 async def orbit_loop(args, compactor, messages, dispatch, servers, tool_client):
     end = time.monotonic() + float(os.environ.pop("ORBIT_SECONDS"))
-    compactor.tools.append(PUBLISH)
+    compactor.tools.extend([PUBLISH, REVIEW])
+    review_state = Review()
     root = Path("/app/submissions")
     current = next(
         (m["content"] for m in reversed(messages) if m["role"] == "user"), ""
@@ -161,7 +166,14 @@ async def orbit_loop(args, compactor, messages, dispatch, servers, tool_client):
                 params = json.loads(call.function.arguments or "{}")
                 if not isinstance(params, dict):
                     raise ValueError("Provide a JSON object")
-                result = await asyncio.to_thread(action, name, params, end - start - 8)
+                if name == "review":
+                    result = await asyncio.to_thread(
+                        review_state.run, params, end - start - 8
+                    )
+                else:
+                    result = await asyncio.to_thread(
+                        action, name, params, end - start - 8
+                    )
             except (
                 ValueError,
                 KeyError,
@@ -177,6 +189,7 @@ async def orbit_loop(args, compactor, messages, dispatch, servers, tool_client):
             key = (name, call.function.arguments, result)
             now = time.monotonic()
             state = f"[Orbit] tool={now - start:.1f}s remaining~{max(0, int(end - now))}s changed={changed[:12]} missing={missing[:12]}"
+            state += review_state.feedback(files, after)
             if previous == key and after == files:
                 state += " Identical action and result. Diagnose or change approach."
             previous, files = key, after
