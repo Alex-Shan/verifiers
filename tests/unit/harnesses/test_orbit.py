@@ -85,18 +85,18 @@ def test_review_rejects_missing_or_invalid_evidence():
         assert review.status != "checked"
 
 
-def test_review_preparation_and_omissions():
-    r = P["Review"]()
-    args = {
-        "rules": ["A"],
-        "code": "check('A', True, 1); objective(1)",
-        "prepare": True,
-    }
-    assert "prepared early" in r.run(args, 3)
-    assert "review=prepared" in r.feedback({}, {"solve.py": 1})
-    assert "review:checked" in r.run({}, 3)
-    assert "prepared late" in r.run(args, 3)
-    assert "dropped or renamed" in r.run({"rules": ["B"], "code": "objective(1)"}, 3)
-    with pytest.raises(SyntaxError):
-        r.run(dict(args, code="("), 3)
-    assert "review:issues" in r.run({}, 3)
+def test_public_headers(tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "cost.csv").write_text("id,rate,capacity\n1,0.5,9\n")
+    (data / "config.json").write_text('{"service_min":0.95}')
+    (data / "broken.json").write_text("{")
+    (data / "link.csv").symlink_to(data / "cost.csv")
+    f = tmp_path / "solve.py"
+    f.write_text("print(id,rate)")
+    audit = P["FieldAudit"](data)
+    report = audit.report(tmp_path, [f.name])
+    assert "absent=2 total=4" in report and "service_min" in report
+    assert audit.report(tmp_path, [f.name]) == ""
+    f.write_text("print(id,rate,capacity)")
+    assert "absent=1" in audit.report(tmp_path, [f.name])

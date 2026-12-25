@@ -4,7 +4,7 @@ from typing import Literal
 from verifiers.v1.clients import ModelContext
 from verifiers.v1.configs.harness import HarnessConfig
 from verifiers.v1.harness import Harness
-from verifiers.v1.harnesses.orbit import program, review
+from verifiers.v1.harnesses.orbit import fields, program, review
 from verifiers.v1.harnesses.utils import compaction, core, mcp
 from verifiers.v1.harnesses.utils.launch import (
     CHAT_PROGRAM,
@@ -24,6 +24,7 @@ SOURCE = bundle_program(
     mcp,
     compaction,
     core,
+    fields,
     review,
     program,
 )
@@ -31,13 +32,9 @@ GUIDE = """You are Orbit, an operations research agent. Use only public inputs a
 Read the current specification and data with bash. Identify the decision indices, objective direction,
 units, and binding constraints. Write the requested model first. Prefer compact formulations.
 Use publish for whole files, optionally running a Python submission immediately, and edit for small fixes.
+Treat [Fields] as lexical clues. Trace costs, capacities and index keys to the actual data. Check conversions and join cardinality.
 Map each public rule to a model constraint, including indexing boundaries, units and prior commitments.
-Before implementing the solver, call review with prepare=true, rules and a concise executable checker.
-Derive this checker directly from public requirements, before making solver-specific simplifications.
-Enumerate the full index domain, including absent decisions and boundary periods. For each family
-provide evidence such as count and worst residual. Check both aggregate and subgroup limits.
-Then produce a reproducible feasible output early and call review with {} on the saved result.
-If the check fails, inspect the public source before deciding whether to fix solver or checker.
+Secure a reproducible feasible output early. Use review on the actual saved output before finalizing each stage.
 Implement checks independently of solve.py. Include schema, coverage, integrality, resource and temporal rules.
 After changing a submission rerun review. A checked status covers only the rules you supplied. Independently recompute constraints and objective from
 the serialized result and public inputs. File presence and successful exit alone do not verify a solution.

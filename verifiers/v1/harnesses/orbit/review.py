@@ -12,7 +12,7 @@ REVIEW = {
     "function": {
         "name": "review",
         "description": (
-            "Before writing solver code set prepare=true to store a checker without running it. Later call review with {} on actual saved outputs. Supply rules (array of public constraint names) "
+            "Check the serialized submission independently. Supply rules (array of public constraint names) "
             "and code (Python reading public inputs and actual saved files, no solver import). "
             "Call check(name, condition, evidence) for EACH rule, exactly matching its name. "
             "Call objective(value) with the recomputed finite number. No arguments reruns the last check."
@@ -22,7 +22,6 @@ REVIEW = {
             "properties": {
                 "rules": {"type": "array", "items": {"type": "string"}},
                 "code": {"type": "string"},
-                "prepare": {"type": "boolean"},
             },
             "additionalProperties": False,
         },
@@ -59,8 +58,6 @@ class Review:
     def __init__(self):
         self.saved = None
         self.status = "pending"
-        self.initial_rules = set()
-        self.solver_seen = False
 
     def run(self, params, seconds):
         self.status = "incomplete"
@@ -75,16 +72,7 @@ class Review:
             ):
                 raise ValueError("Provide distinct nonempty rule names and Python code")
             compile(code, "<review>", "exec")
-            prepare = params.get("prepare", False)
-            if not isinstance(prepare, bool):
-                raise ValueError("prepare must be a boolean")
             self.saved = json.dumps([rules, code]).encode()
-            if not self.initial_rules:
-                self.initial_rules.update(rules)
-            if prepare:
-                self.status = "prepared"
-                when = "late" if self.solver_seen else "early"
-                return f"review:prepared {when} rules={len(rules)}. Syntax only. Run review with {{}} after saving the output."
         if self.saved is None:
             raise ValueError("Provide rules and code for the first review")
         result = execute(
@@ -94,9 +82,6 @@ class Review:
             for label in ("checked", "issues"):
                 if result.rstrip().endswith("review:" + label):
                     self.status = label
-        omitted = self.initial_rules.difference(json.loads(self.saved)[0])
-        if omitted:
-            return f"Reconcile dropped or renamed rules: {sorted(omitted)!r}\n" + result
         return result
 
     def feedback(self, before, after):
@@ -104,8 +89,6 @@ class Review:
         touched = {
             p for p in before.keys() | after.keys() if before.get(p) != after.get(p)
         }
-        if any(p.startswith("solve") and p.endswith(".py") for p in touched):
-            self.solver_seen = True
         if any(not (p.startswith("solve_log") and p.endswith(".md")) for p in touched):
             if self.status in ("checked", "issues"):
                 self.status = "stale"
@@ -114,11 +97,6 @@ class Review:
             "stale": "Artifacts changed. Rerun review with {}.",
             "incomplete": "Fix the checker before relying on it.",
             "checked": "Self-check only. Reconcile rule coverage with the public specification.",
-            "prepared": "Once the result is on disk, run review with {}.",
-            "pending": (
-                "Check the saved submission with review."
-                if self.solver_seen
-                else "Before solver code, store a public-data checker via review(prepare=true, rules, code)."
-            ),
+            "pending": "Review saved decisions against public rules before finishing.",
         }
         return " review=" + self.status + " " + hint[self.status]
