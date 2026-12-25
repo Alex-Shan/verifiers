@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from verifiers.v1.harnesses.orbit.fields import FieldAudit
+    from verifiers.v1.harnesses.orbit.critic import Critic
     from verifiers.v1.harnesses.orbit.review import REVIEW, Review
     from verifiers.v1.harnesses.utils.compaction import (
         bound_tool_message,
@@ -130,7 +130,7 @@ async def orbit_loop(args, compactor, messages, dispatch, servers, tool_client):
     end = time.monotonic() + float(os.environ.pop("ORBIT_SECONDS"))
     compactor.tools.extend([PUBLISH, REVIEW])
     review_state = Review()
-    audit = FieldAudit()
+    critic = Critic()
     root = Path("/app/submissions")
     current = next(
         (m["content"] for m in reversed(messages) if m["role"] == "user"), ""
@@ -194,12 +194,14 @@ async def orbit_loop(args, compactor, messages, dispatch, servers, tool_client):
             state += review_state.feedback(files, after)
             if previous == key and after == files:
                 state += " Identical action and result. Diagnose or change approach."
-            try:
-                report = await asyncio.to_thread(audit.report, root, changed)
-            except OSError:
-                report = ""
-            if report:
-                state += "\n" + report
+            if (
+                name == "review"
+                and review_state.status == "checked"
+                and result.rstrip().endswith("review:checked")
+            ):
+                note = await critic.inspect(compactor, root, current, wanted, end - now)
+                if note:
+                    result += f"\n{note}\nRemaining after audit ~{max(0, int(end - time.monotonic()))}s"
             previous, files = key, after
             msg = bound_tool_message(
                 dict(

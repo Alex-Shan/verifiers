@@ -85,18 +85,34 @@ def test_review_rejects_missing_or_invalid_evidence():
         assert review.status != "checked"
 
 
-def test_public_headers(tmp_path):
-    data = tmp_path / "data"
-    data.mkdir()
-    (data / "cost.csv").write_text("id,rate,capacity\n1,0.5,9\n")
-    (data / "config.json").write_text('{"service_min":0.95}')
-    (data / "broken.json").write_text("{")
-    (data / "link.csv").symlink_to(data / "cost.csv")
-    f = tmp_path / "solve.py"
-    f.write_text("print(id,rate)")
-    audit = P["FieldAudit"](data)
-    report = audit.report(tmp_path, [f.name])
-    assert "absent=2 total=4" in report and "service_min" in report
-    assert audit.report(tmp_path, [f.name]) == ""
-    f.write_text("print(id,rate,capacity)")
-    assert "absent=1" in audit.report(tmp_path, [f.name])
+def test_isolated_critique(tmp_path, monkeypatch):
+    root = tmp_path / "submissions"
+    root.mkdir()
+    (tmp_path / "PROBLEM_STATEMENT.md").write_text("public")
+    (root / "solve.py").write_text("cost=21")
+    (root / "solve_log.md").write_text("private-history")
+    requests = []
+
+    async def chat(client, model, messages, tools):
+        requests.append((messages, tools))
+        return NS(choices=[NS(message=NS(content="CLEAR"))], usage=None)
+
+    monkeypatch.setitem(P, "chat", chat)
+    critic = P["Critic"]()
+
+    def inspect(left):
+        return asyncio.run(
+            critic.inspect(
+                NS(client=None, model="same"), root, "wave", {"solve.py"}, left
+            )
+        )
+
+    assert not inspect(299)
+    assert "CLEAR" in inspect(310)
+    assert not inspect(400)
+    assert len(requests) == 1
+    messages, tools = requests[0]
+    assert tools == [] and len(messages) == 2
+    assert "cost=21" in messages[1]["content"] and "private-history" not in str(
+        messages
+    )
