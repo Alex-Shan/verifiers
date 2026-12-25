@@ -125,20 +125,33 @@ def action(name, params, seconds):
     return f"unknown tool {name}"
 
 
+def can_overlap(name, params):
+    if name == "publish":
+        return params.get("run") is True
+    if name != "bash":
+        return False
+    return bool(
+        re.search(
+            r"(?:^|[;&\s])python3?\s+(?:-u\s+)?(?:/app/|\./)?(?:submissions/)?solve[\w-]*\.py(?:\s|$|[;|>])",
+            params.get("command", ""),
+        )
+    )
+
+
 class Pipeline:
-    """Only overlap model decoding with one in-flight publish operation."""
+    """Only overlap model decoding with one in-flight solver operation."""
 
     def __init__(self):
         self.job = None
         self.sent = None
 
-    async def run(self, params, seconds, grace=5.0):
+    async def run(self, params, seconds, grace=5.0, *, name="publish"):
         if self.job is not None:
-            raise RuntimeError("Previous publish must be joined")
+            raise RuntimeError("Previous command must be joined")
 
         async def work():
             try:
-                result = await asyncio.to_thread(action, "publish", params, seconds)
+                result = await asyncio.to_thread(action, name, params, seconds)
             except (
                 ValueError,
                 KeyError,
@@ -172,7 +185,7 @@ class Pipeline:
         wait = max(0, finish - start)
         if len(output) > 4000:
             output = output[:1000] + "\n[clipped]\n" + output[-3000:]
-        return f"[Pipeline] overlap={overlap:.1f}s wait={wait:.1f}s previous publish:\n{output}\n[Current tool]\n"
+        return f"[Pipeline] overlap={overlap:.1f}s wait={wait:.1f}s previous command:\n{output}\n[Current tool]\n"
 
 
 async def orbit_loop(args, compactor, messages, dispatch, servers, tool_client):
@@ -219,8 +232,8 @@ async def orbit_loop(args, compactor, messages, dispatch, servers, tool_client):
                 params = json.loads(call.function.arguments or "{}")
                 if not isinstance(params, dict):
                     raise ValueError("Provide a JSON object")
-                if name == "publish" and params.get("run") is True:
-                    result = await pipeline.run(params, end - start - 8)
+                if can_overlap(name, params):
+                    result = await pipeline.run(params, end - start - 8, name=name)
                 elif name == "review":
                     result = await asyncio.to_thread(
                         review_state.run, params, end - start - 8

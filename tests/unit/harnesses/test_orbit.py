@@ -107,3 +107,20 @@ def test_pipeline_joins_before_next_action(monkeypatch):
         assert await pipeline.run({}, 1) == "previous-status"
 
     asyncio.run(test())
+
+
+def test_overlap_routes():
+    def shell(command):
+        return P["can_overlap"]("bash", {"command": command})
+
+    assert shell("python3 submissions/solve.py > trial.log")
+    assert shell("cd /app && python -u /app/submissions/solve_step2.py")
+    assert not shell("cat submissions/solve.py")
+    assert not shell("python /tmp/solve_debug.py")
+
+    async def test():
+        pipe = P["Pipeline"]()
+        await pipe.run({"command": "echo done"}, 2, 0, name="bash")
+        assert "exit=0\ndone" in await pipe.join()
+
+    asyncio.run(test())
