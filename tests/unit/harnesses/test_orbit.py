@@ -85,42 +85,17 @@ def test_review_rejects_missing_or_invalid_evidence():
         assert review.status != "checked"
 
 
-def test_pipeline_joins_before_next_action(monkeypatch):
-    import threading
-
-    release = threading.Event()
-
-    def action(*args):
-        assert release.wait(2)
-        return "previous-status"
-
-    monkeypatch.setitem(P, "action", action)
-
-    async def test():
-        pipeline = P["Pipeline"]()
-        assert "running" in await pipeline.run({}, 1, grace=0)
-        with pytest.raises(RuntimeError):
-            await pipeline.run({}, 1, grace=0)
-        release.set()
-        assert "previous-status" in await pipeline.join()
-        assert await pipeline.join() == ""
-        assert await pipeline.run({}, 1) == "previous-status"
-
-    asyncio.run(test())
-
-
-def test_overlap_routes():
-    def shell(command):
-        return P["can_overlap"]("bash", {"command": command})
-
-    assert shell("python3 submissions/solve.py > trial.log")
-    assert shell("cd /app && python -u /app/submissions/solve_step2.py")
-    assert not shell("cat submissions/solve.py")
-    assert not shell("python /tmp/solve_debug.py")
-
-    async def test():
-        pipe = P["Pipeline"]()
-        await pipe.run({"command": "echo done"}, 2, 0, name="bash")
-        assert "exit=0\ndone" in await pipe.join()
-
-    asyncio.run(test())
+def test_standalone_search_settings(tmp_path):
+    code = "from pyscipopt import Model\nif __name__=='__main__':\n    m=Model()\n    m.optimize()\n"
+    result = P["publish"]("solve.py", code, seconds=1, root=tmp_path)
+    assert "inserted" in result
+    tuned = (tmp_path / "solve.py").read_text()
+    assert P["tune_source"](tuned) == tuned
+    assert "heuristics/localbranching/freq" in tuned
+    assert "limits/time" not in tuned and "limits/gap" not in tuned
+    for raw in (
+        code.replace("m.optimize()", "if ok: m.optimize()"),
+        code + "# heuristics/localbranching/freq",
+        code.replace("m.optimize()", "text = 'm.optimize()'"),
+    ):
+        assert P["tune_source"](raw) == raw

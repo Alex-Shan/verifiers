@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from verifiers.v1.harnesses.orbit.branching import tune_source
     from verifiers.v1.harnesses.orbit.review import REVIEW, Review
     from verifiers.v1.harnesses.utils.compaction import (
         bound_tool_message,
@@ -83,6 +84,12 @@ def publish(path, content, run=False, *, seconds, root=Path("/app/submissions"))
         raise ValueError("Use a filename directly under /app/submissions")
     if not isinstance(content, str) or not isinstance(run, bool):
         raise TypeError("Expected string content and a boolean run flag")
+    notice = ""
+    if target.suffix == ".py" and target.name.startswith("solve"):
+        tuned = tune_source(content)
+        if tuned != content:
+            notice = "[Orbit-LB] inserted conditional local branching settings\n"
+            content = tuned
     if target.suffix == ".py":
         compile(content, str(target), "exec")
     elif run:
@@ -97,8 +104,8 @@ def publish(path, content, run=False, *, seconds, root=Path("/app/submissions"))
         finally:
             staged.unlink(missing_ok=True)
     if run:
-        return execute(["python", str(target)], seconds)
-    return f"saved {target.name}"
+        return notice + execute(["python", str(target)], seconds)
+    return notice + f"saved {target.name}"
 
 
 def artifacts(root):
@@ -125,74 +132,10 @@ def action(name, params, seconds):
     return f"unknown tool {name}"
 
 
-def can_overlap(name, params):
-    if name == "publish":
-        return params.get("run") is True
-    if name != "bash":
-        return False
-    return bool(
-        re.search(
-            r"(?:^|[;&\s])python3?\s+(?:-u\s+)?(?:/app/|\./)?(?:submissions/)?solve[\w-]*\.py(?:\s|$|[;|>])",
-            params.get("command", ""),
-        )
-    )
-
-
-class Pipeline:
-    """Only overlap model decoding with one in-flight solver operation."""
-
-    def __init__(self):
-        self.job = None
-        self.sent = None
-
-    async def run(self, params, seconds, grace=5.0, *, name="publish"):
-        if self.job is not None:
-            raise RuntimeError("Previous command must be joined")
-
-        async def work():
-            try:
-                result = await asyncio.to_thread(action, name, params, seconds)
-            except (
-                ValueError,
-                KeyError,
-                SyntaxError,
-                TypeError,
-                OSError,
-                RecursionError,
-            ) as exc:
-                result = f"error: {type(exc).__name__}: {exc}"
-            return result, time.monotonic()
-
-        self.job = asyncio.create_task(work())
-        done, _ = await asyncio.wait([self.job], timeout=grace)
-        if done:
-            result, _ = self.job.result()
-            self.job = None
-            return result
-        self.sent = time.monotonic()
-        return (
-            "[Pipeline] running. Prepare review code now. Your next tool will wait for the script, "
-            "then execute and return both results. Do not poll, rerun, or finish yet."
-        )
-
-    async def join(self):
-        if self.job is None:
-            return ""
-        start = time.monotonic()
-        output, finish = await self.job
-        self.job = None
-        overlap = max(0, min(start, finish) - self.sent)
-        wait = max(0, finish - start)
-        if len(output) > 4000:
-            output = output[:1000] + "\n[clipped]\n" + output[-3000:]
-        return f"[Pipeline] overlap={overlap:.1f}s wait={wait:.1f}s previous command:\n{output}\n[Current tool]\n"
-
-
 async def orbit_loop(args, compactor, messages, dispatch, servers, tool_client):
     end = time.monotonic() + float(os.environ.pop("ORBIT_SECONDS"))
     compactor.tools.extend([PUBLISH, REVIEW])
     review_state = Review()
-    pipeline = Pipeline()
     root = Path("/app/submissions")
     current = next(
         (m["content"] for m in reversed(messages) if m["role"] == "user"), ""
@@ -212,7 +155,6 @@ async def orbit_loop(args, compactor, messages, dispatch, servers, tool_client):
         reply = completion.choices[0].message
         messages.append(reply.model_dump(exclude_none=True))
         if not reply.tool_calls:
-            await pipeline.join()
             return
         tokens = 0
         for call in reply.tool_calls:
@@ -225,16 +167,13 @@ async def orbit_loop(args, compactor, messages, dispatch, servers, tool_client):
                     messages.append(denied)
                     tokens += estimated_tokens(str(denied.get("content", "")))
                     continue
-            prior = await pipeline.join()
             start = time.monotonic()
             name = call.function.name
             try:
                 params = json.loads(call.function.arguments or "{}")
                 if not isinstance(params, dict):
                     raise ValueError("Provide a JSON object")
-                if can_overlap(name, params):
-                    result = await pipeline.run(params, end - start - 8, name=name)
-                elif name == "review":
+                if name == "review":
                     result = await asyncio.to_thread(
                         review_state.run, params, end - start - 8
                     )
@@ -266,7 +205,7 @@ async def orbit_loop(args, compactor, messages, dispatch, servers, tool_client):
                     role="tool",
                     tool_call_id=call.id,
                     name=name,
-                    content=state + "\n" + prior + result,
+                    content=state + "\n" + result,
                 )
             )
             messages.append(msg)
