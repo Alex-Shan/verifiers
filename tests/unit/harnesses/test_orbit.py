@@ -85,34 +85,25 @@ def test_review_rejects_missing_or_invalid_evidence():
         assert review.status != "checked"
 
 
-def test_isolated_critique(tmp_path, monkeypatch):
-    root = tmp_path / "submissions"
-    root.mkdir()
-    (tmp_path / "PROBLEM_STATEMENT.md").write_text("public")
-    (root / "solve.py").write_text("cost=21")
-    (root / "solve_log.md").write_text("private-history")
-    requests = []
+def test_pipeline_joins_before_next_action(monkeypatch):
+    import threading
 
-    async def chat(client, model, messages, tools):
-        requests.append((messages, tools))
-        return NS(choices=[NS(message=NS(content="CLEAR"))], usage=None)
+    release = threading.Event()
 
-    monkeypatch.setitem(P, "chat", chat)
-    critic = P["Critic"]()
+    def action(*args):
+        assert release.wait(2)
+        return "previous-status"
 
-    def inspect(left):
-        return asyncio.run(
-            critic.inspect(
-                NS(client=None, model="same"), root, "wave", {"solve.py"}, left
-            )
-        )
+    monkeypatch.setitem(P, "action", action)
 
-    assert not inspect(299)
-    assert "CLEAR" in inspect(310)
-    assert not inspect(400)
-    assert len(requests) == 1
-    messages, tools = requests[0]
-    assert tools == [] and len(messages) == 2
-    assert "cost=21" in messages[1]["content"] and "private-history" not in str(
-        messages
-    )
+    async def test():
+        pipeline = P["Pipeline"]()
+        assert "running" in await pipeline.run({}, 1, grace=0)
+        with pytest.raises(RuntimeError):
+            await pipeline.run({}, 1, grace=0)
+        release.set()
+        assert "previous-status" in await pipeline.join()
+        assert await pipeline.join() == ""
+        assert await pipeline.run({}, 1) == "previous-status"
+
+    asyncio.run(test())

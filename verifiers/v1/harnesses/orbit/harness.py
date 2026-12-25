@@ -4,7 +4,7 @@ from typing import Literal
 from verifiers.v1.clients import ModelContext
 from verifiers.v1.configs.harness import HarnessConfig
 from verifiers.v1.harness import Harness
-from verifiers.v1.harnesses.orbit import critic, program, review
+from verifiers.v1.harnesses.orbit import program, review
 from verifiers.v1.harnesses.utils import compaction, core, mcp
 from verifiers.v1.harnesses.utils.launch import (
     CHAT_PROGRAM,
@@ -24,7 +24,6 @@ SOURCE = bundle_program(
     mcp,
     compaction,
     core,
-    critic,
     review,
     program,
 )
@@ -33,6 +32,7 @@ Read the current specification and data with bash. Identify the decision indices
 units, and binding constraints. Write the requested model first. Prefer compact formulations.
 Use publish for whole files, optionally running a Python submission immediately, and edit for small fixes.
 Map each public rule to a model constraint, including indexing boundaries, units and prior commitments.
+Prefer publish(run=true) for solver scripts. While a script runs, draft a review call from public requirements.
 Secure a reproducible feasible output early. Use review on the actual saved output before finalizing each stage.
 Implement checks independently of solve.py. Include schema, coverage, integrality, resource and temporal rules.
 After changing a submission rerun review. A checked status covers only the rules you supplied. Independently recompute constraints and objective from
