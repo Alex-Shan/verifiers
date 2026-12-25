@@ -85,37 +85,17 @@ def test_review_rejects_missing_or_invalid_evidence():
         assert review.status != "checked"
 
 
-def test_standalone_search_settings(tmp_path):
-    code = "from pyscipopt import Model\nif __name__=='__main__':\n    m=Model()\n    m.optimize()\n"
-    result = P["publish"]("solve.py", code, seconds=1, root=tmp_path)
-    assert "inserted" in result
-    tuned = (tmp_path / "solve.py").read_text()
-    assert P["tune_source"](tuned) == tuned
-    assert "heuristics/localbranching/freq" in tuned
-    assert "limits/time" not in tuned and "limits/gap" not in tuned
-    for raw in (
-        code.replace("m.optimize()", "if ok: m.optimize()"),
-        code + "# heuristics/localbranching/freq",
-        code.replace("m.optimize()", "text = 'm.optimize()'"),
-    ):
-        assert P["tune_source"](raw) == raw
-
-
-def test_branch_trigger():
-    from types import SimpleNamespace
-
-    params = {"heuristics/localbranching/freq": -1}
-    model = SimpleNamespace(getParam=params.get, setParam=params.__setitem__)
-    code = P["tune_source"]("import pyscipopt\nm.optimize()\n")
-    start = code.index("        def _orbit_activate_lb")
-    stop = code.index("        m.attachEventHandlerCallback")
-    import textwrap
-
-    ns = {}
-    exec(textwrap.dedent(code[start:stop]), ns)
-    for n, count, gap in [(10, 1, 0.5), (100, 0, 1), (200, 1, 0.01), (300, 1, 0.02)]:
-        model.getNNodes = lambda n=n: n
-        model.getNSols = lambda count=count: count
-        model.getGap = lambda gap=gap: gap
-        ns["_orbit_activate_lb"](model, None)
-        assert params["heuristics/localbranching/freq"] == (15 if n == 300 else -1)
+def test_clause_retrieval(tmp_path):
+    path = tmp_path / "statement.md"
+    retrieve = P["rule_excerpts"]
+    assert not retrieve(path, b"empty")
+    path.write_text(
+        "Each train must respect passenger capacity.\nEach vessel must reserve emergency fuel.\nNo suggestion here.\n"
+        + "Each passenger must present travel documents.\n" * 8
+    )
+    result = retrieve(path, b"train passenger capacity respect")
+    assert "L2 Each vessel" in result and "L1 " not in result
+    assert result.count("travel documents") == 1
+    link = tmp_path / "link"
+    link.symlink_to(path)
+    assert not retrieve(link, b"empty")

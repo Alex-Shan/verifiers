@@ -4,7 +4,7 @@ from typing import Literal
 from verifiers.v1.clients import ModelContext
 from verifiers.v1.configs.harness import HarnessConfig
 from verifiers.v1.harness import Harness
-from verifiers.v1.harnesses.orbit import branching, program, review
+from verifiers.v1.harnesses.orbit import program, review
 from verifiers.v1.harnesses.utils import compaction, core, mcp
 from verifiers.v1.harnesses.utils.launch import (
     CHAT_PROGRAM,
@@ -24,7 +24,6 @@ SOURCE = bundle_program(
     mcp,
     compaction,
     core,
-    branching,
     review,
     program,
 )
