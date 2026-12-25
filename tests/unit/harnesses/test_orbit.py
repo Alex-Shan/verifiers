@@ -85,17 +85,24 @@ def test_review_rejects_missing_or_invalid_evidence():
         assert review.status != "checked"
 
 
-def test_clause_retrieval(tmp_path):
-    path = tmp_path / "statement.md"
-    retrieve = P["rule_excerpts"]
-    assert not retrieve(path, b"empty")
-    path.write_text(
-        "Each train must respect passenger capacity.\nEach vessel must reserve emergency fuel.\nNo suggestion here.\n"
-        + "Each passenger must present travel documents.\n" * 8
+def test_negative_control():
+    review = P["Review"]()
+    params = dict(
+        rules=["bound"],
+        target="bound",
+        code="x=6 if probe else 1; check('bound',x<=5,x); objective(x)",
     )
-    result = retrieve(path, b"train passenger capacity respect")
-    assert "L2 Each vessel" in result and "L1 " not in result
-    assert result.count("travel documents") == 1
-    link = tmp_path / "link"
-    link.symlink_to(path)
-    assert not retrieve(link, b"empty")
+    assert "[Probe] caught" in review.run(params, 5)
+    assert "[Probe] caught" in review.run({}, 5)
+    assert review.status == "checked"
+    assert "[Probe] missed" in review.run(
+        dict(params, code="check('bound',True,1);objective(1)"), 5
+    )
+    assert "[Probe] error" in review.run(
+        dict(params, code="assert not probe;check('bound',True,1);objective(1)"), 5
+    )
+    assert "[Probe]" not in review.run(
+        dict(params, code="check('bound',False,1);objective(1)"), 5
+    )
+    with pytest.raises(ValueError):
+        review.run(dict(params, target="unknown"), 5)

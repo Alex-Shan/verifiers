@@ -125,78 +125,10 @@ def action(name, params, seconds):
     return f"unknown tool {name}"
 
 
-def rule_excerpts(statement, saved):
-    """Suggest public clauses with low lexical coverage, without judging correctness."""
-    if not saved or statement.is_symlink() or not statement.is_file():
-        return ""
-    try:
-        with statement.open(encoding="utf8", errors="replace") as stream:
-            text = stream.read(65536)
-    except OSError:
-        return ""
-
-    def terms(s):
-        return set(re.findall(r"[a-z]{4,}|\d+(?:\.\d+)?", s.lower())) - {
-            "each",
-            "every",
-            "must",
-            "shall",
-            "only",
-            "with",
-            "than",
-            "from",
-            "that",
-            "this",
-            "least",
-            "most",
-            "have",
-            "when",
-            "then",
-            "should",
-            "cannot",
-            "more",
-            "less",
-            "which",
-            "given",
-            "same",
-            "their",
-            "will",
-            "into",
-            "such",
-            "before",
-            "after",
-            "between",
-            "there",
-            "used",
-        }
-
-    vocabulary = terms(saved.decode())
-    clauses = {}
-    for line, row in enumerate(text.splitlines(), 1):
-        for clause in re.split(r"(?<=[.!?])\s+", row.strip()):
-            if not re.search(
-                r"\b(must|shall|cannot|never|only|exactly|at least|at most|requires?|exceeds?|within|before|after|unless|if|whenever|per|between)\b|<=|>=|≤|≥",
-                clause,
-                re.I,
-            ):
-                continue
-            words = terms(clause)
-            if len(words) >= 3 and words - vocabulary:
-                clauses.setdefault(clause, (len(words & vocabulary) / len(words), line))
-    if not clauses:
-        return ""
-    chosen = sorted(clauses, key=clauses.get)[:3]
-    return (
-        "\n[Orbit-Trace] Compare these public clauses to the actual checks. Low word overlap alone does not show an error. Repair and rerun only for real gaps.\n"
-        + "\n".join(f"L{clauses[c][1]} {c[:360]}" for c in chosen)
-    )
-
-
 async def orbit_loop(args, compactor, messages, dispatch, servers, tool_client):
     end = time.monotonic() + float(os.environ.pop("ORBIT_SECONDS"))
     compactor.tools.extend([PUBLISH, REVIEW])
     review_state = Review()
-    traced = False
     root = Path("/app/submissions")
     current = next(
         (m["content"] for m in reversed(messages) if m["role"] == "user"), ""
@@ -238,11 +170,6 @@ async def orbit_loop(args, compactor, messages, dispatch, servers, tool_client):
                     result = await asyncio.to_thread(
                         review_state.run, params, end - start - 8
                     )
-                    if review_state.status == "checked" and not traced:
-                        traced = True
-                        result += rule_excerpts(
-                            root.parent / "PROBLEM_STATEMENT.md", review_state.saved
-                        )
                 else:
                     result = await asyncio.to_thread(
                         action, name, params, end - start - 8
