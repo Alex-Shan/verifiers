@@ -6,11 +6,16 @@ import re
 TUNING = """# Orbit local neighborhood configuration
 if {m}.__class__.__module__.startswith('pyscipopt.') and {m}.getNBinVars() >= 40:
     if {m}.getParam('heuristics/localbranching/freq') == -1:
-        {m}.setParam('heuristics/localbranching/freq', 15)
-        {m}.setParam('heuristics/localbranching/nwaitingnodes', 50)
-        {m}.setParam('heuristics/localbranching/minnodes', 100)
-        {m}.setParam('heuristics/localbranching/maxnodes', 500)
-        __import__('builtins').print('[Orbit-LB] configured', {m}.getNBinVars(), file=__import__('sys').stderr)"""
+        def _orbit_activate_lb(scip, event):
+            if scip.getNNodes() % 100 or scip.getNNodes() < 100:
+                return
+            if scip.getNSols() and scip.getGap() > 0.01 and scip.getParam('heuristics/localbranching/freq') == -1:
+                scip.setParam('heuristics/localbranching/nwaitingnodes', 50)
+                scip.setParam('heuristics/localbranching/minnodes', 100)
+                scip.setParam('heuristics/localbranching/maxnodes', 500)
+                scip.setParam('heuristics/localbranching/freq', 15)
+                __import__('builtins').print('[Orbit-LB] configured', scip.getNNodes(), file=__import__('sys').stderr)
+        {m}.attachEventHandlerCallback(_orbit_activate_lb, [__import__('pyscipopt').SCIP_EVENTTYPE.NODEFOCUSED])"""
 
 
 def tune_source(source):

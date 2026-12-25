@@ -88,7 +88,7 @@ def publish(path, content, run=False, *, seconds, root=Path("/app/submissions"))
     if target.suffix == ".py" and target.name.startswith("solve"):
         tuned = tune_source(content)
         if tuned != content:
-            notice = "[Orbit-LB] inserted conditional local branching settings\n"
+            notice = "[Orbit-LB] inserted local branching trigger (40+ binaries, every 100 nodes with incumbent and gap >1%, opt out via explicit heuristics/localbranching/ setting)\n"
             content = tuned
     if target.suffix == ".py":
         compile(content, str(target), "exec")

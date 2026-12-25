@@ -99,3 +99,23 @@ def test_standalone_search_settings(tmp_path):
         code.replace("m.optimize()", "text = 'm.optimize()'"),
     ):
         assert P["tune_source"](raw) == raw
+
+
+def test_branch_trigger():
+    from types import SimpleNamespace
+
+    params = {"heuristics/localbranching/freq": -1}
+    model = SimpleNamespace(getParam=params.get, setParam=params.__setitem__)
+    code = P["tune_source"]("import pyscipopt\nm.optimize()\n")
+    start = code.index("        def _orbit_activate_lb")
+    stop = code.index("        m.attachEventHandlerCallback")
+    import textwrap
+
+    ns = {}
+    exec(textwrap.dedent(code[start:stop]), ns)
+    for n, count, gap in [(10, 1, 0.5), (100, 0, 1), (200, 1, 0.01), (300, 1, 0.02)]:
+        model.getNNodes = lambda n=n: n
+        model.getNSols = lambda count=count: count
+        model.getGap = lambda gap=gap: gap
+        ns["_orbit_activate_lb"](model, None)
+        assert params["heuristics/localbranching/freq"] == (15 if n == 300 else -1)
